@@ -2,62 +2,87 @@ const $ = (id) => document.getElementById(id);
 const LABELS = {
   unpaired: "Not paired",
   connecting: "Connecting…",
-  connected: "Connected to Nexus Core",
+  connected: "Connected",
   disconnected: "Disconnected",
-  paused: "Paused",
+};
+const HINTS = {
+  core: "In Nexus Core, ask for a pairing code (or open the Nexus Connect setup screen), then enter the 6 digits here.",
+  nex: "In Terminal run  nex browser pair  and enter the code it prints. Keep that window open until it says Paired.",
 };
 
 function ask(msg) {
   return new Promise((resolve) => chrome.runtime.sendMessage(msg, (r) => resolve(r || { ok: false, error: chrome.runtime.lastError?.message || "No response" })));
 }
 function showError(text) { $("error").textContent = text || ""; }
-
-let currentTab = null;
-
-// ---------------------------------------------------------------- status
-function render(s) {
-  $("dot").className = "dot " + s.status;
-  $("statusText").textContent = LABELS[s.status] || s.status;
-  $("detail").textContent = s.detail || "";
-  $("pairView").hidden = s.paired;
-  $("pairedView").hidden = !s.paired;
-  if (s.paired) {
-    $("devName").textContent = s.deviceName || s.deviceId;
-    $("devHost").textContent = s.host;
-    $("pause").checked = !!s.paused;
-    $("sendPage").disabled = $("sendSel").disabled = !(s.status === "connected" || s.status === "paused");
-  } else if (!$("host").value) {
-    $("host").value = s.host || "";
-  }
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  for (const k of kids) e.append(k);
+  return e;
 }
 
-$("code").addEventListener("input", (e) => {
-  const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
-  e.target.value = digits.length > 3 ? digits.slice(0, 3) + " " + digits.slice(3) : digits;
-});
-$("code").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pairBtn").click(); });
+let currentTab = null;
+let state = null;
+const drafts = { core: {}, nex: {} };   // keep typed code/address while status updates redraw the cards
 
-$("pairBtn").addEventListener("click", async () => {
-  showError("");
-  $("pairBtn").disabled = true;
-  $("pairBtn").textContent = "Connecting…";
-  const r = await ask({ cmd: "pair", code: $("code").value, host: $("host").value, deviceName: $("name").value });
-  $("pairBtn").disabled = false;
-  $("pairBtn").textContent = "Connect";
-  if (!r.ok) return showError(r.error);
-  $("code").value = "";
-  render(r);
-  loadAll();
-});
-$("unpairBtn").addEventListener("click", async () => {
-  const r = await ask({ cmd: "unpair" });
-  if (r.ok) render(r);
-});
-$("reconnectBtn").addEventListener("click", async () => {
-  showError("");
-  const r = await ask({ cmd: "reconnect" });
-  if (r.ok) render(r); else showError(r.error);
-});
+// ---------------------------------------------------------------- connections
+function linkCard(L) {
+  const d = drafts[L.id];
+  const shown = state.paused && L.paired && L.status === "connected" ? "paused" : L.status;
+  const label = shown === "paused" ? "Paused" : LABELS[L.status] || L.status;
+  const card = el("div", { className: "card link" });
+  card.append(el("div", { className: "status" }, el("span", { className: "dot " + shown }), el("span", { textContent: L.label }),
+    el("span", { className: "muted", textContent: label })));
+  if (L.detail) card.append(el("p", { className: "detail", textContent: L.detail }));
+  if (L.paired) {
+    card.append(el("div", { className: "row" }, el("span", { textContent: "Browser name" }), el("b", { textContent: L.deviceName || L.deviceId })));
+    card.append(el("div", { className: "row" }, el("span", { textContent: "Address" }), el("b", { textContent: L.host })));
+    const re = el("button", { textContent: "Reconnect" });
+    re.onclick = async () => { showError(""); const r = await ask({ cmd: "reconnect", target: L.id }); if (!r.ok) showError(r.error); };
+    const un = el("button", { className: "danger", textContent: "Disconnect & forget" });
+    un.onclick = async () => { const r = await ask({ cmd: "unpair", target: L.id }); if (!r.ok) showError(r.error); };
+    card.append(el("div", { className: "buttons" }, re, un));
+  } else {
+    const code = el("input", { id: "code-" + L.id, className: "code", inputMode: "numeric", maxLength: 7, placeholder: "000 000", autocomplete: "off", spellcheck: false, value: d.code || "" });
+    code.oninput = () => {
+      const digits = code.value.replace(/\D/g, "").slice(0, 6);
+      code.value = d.code = digits.length > 3 ? digits.slice(0, 3) + " " + digits.slice(3) : digits;
+    };
+    const host = el("input", { placeholder: L.host, autocomplete: "off", spellcheck: false, value: d.host ?? L.host });
+    host.oninput = () => { d.host = host.value; };
+    const btn = el("button", { className: "primary", textContent: "Connect" });
+    const go = async () => {
+      showError("");
+      btn.disabled = true; btn.textContent = "Connecting…";
+      const r = await ask({ cmd: "pair", target: L.id, code: code.value, host: host.value });
+      btn.disabled = false; btn.textContent = "Connect";
+      if (!r.ok) return showError(r.error);
+      d.code = "";
+      loadAll();
+    };
+    btn.onclick = go;
+    code.onkeydown = (e) => { if (e.key === "Enter") go(); };
+    card.append(el("label", { textContent: `Pairing code from ${L.label}` }), code,
+      el("details", {}, el("summary", { textContent: "Advanced" }), el("label", { textContent: `${L.label} address` }), host),
+      btn, el("p", { className: "hint", textContent: HINTS[L.id] }));
+  }
+  return card;
+}
+
+function render(s) {
+  state = s;
+  const box = $("links");
+  const focus = document.activeElement && document.activeElement.id;
+  const pos = document.activeElement && document.activeElement.selectionStart;
+  box.textContent = "";
+  for (const L of Object.values(s.links)) box.append(linkCard(L));
+  if (focus && $(focus)) { $(focus).focus(); try { $(focus).setSelectionRange(pos, pos); } catch (_) { /* not a text field */ } }
+  const any = Object.values(s.links).some((L) => L.paired);
+  $("pairedView").hidden = !any;
+  $("pause").checked = !!s.paused;
+  const core = s.links.core;
+  $("sendPage").disabled = $("sendSel").disabled = !(core.paired && core.status === "connected");
+}
+
 $("pause").addEventListener("change", async (e) => {
   const r = await ask({ cmd: "setPaused", paused: e.target.checked });
   if (r.ok) render(r);
@@ -103,7 +128,7 @@ async function sendNow(kind) {
   if (!currentTab) return;
   $("sendMsg").textContent = "Sending…";
   const r = await ask({ cmd: "sendToNexus", kind, tabId: currentTab.id, note: $("note").value });
-  if (r.ok) { $("sendMsg").textContent = `Sent ${kind === "selection" ? "your selection" : "this page"} to Nexus.`; $("note").value = ""; }
+  if (r.ok) { $("sendMsg").textContent = `Sent ${kind === "selection" ? "your selection" : "this page"} to Nexus Core.`; $("note").value = ""; }
   else $("sendMsg").textContent = r.error || "Couldn't send that.";
   loadActivity();
 }
@@ -191,4 +216,4 @@ chrome.runtime.onMessage.addListener((m) => {
   if (m.event === "activity") loadActivity();
   if (m.event === "toast" && m.error) $("sendMsg").textContent = m.error;
 });
-ask({ cmd: "getStatus" }).then((r) => { if (r.ok) { render(r); if (r.paired) loadAll(); } else showError(r.error); });
+ask({ cmd: "getStatus" }).then((r) => { if (r.ok) { render(r); loadAll(); } else showError(r.error); });

@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuHeh3Nv9OdBLUq6hruoQ8IUPNvv3jEJ0lKRtpdKoIsrmUr8RL0EXKSxR2xBn987QjTeeDARL8QMB11g3GbUeppgXMh1ycl+rSd2zENmgMLn3CJIcUyme+cpy70nv2angToN4mQipgePRcYurx8o23Y6xKo7YCtv1vhiVr5jn/GKw8nwipY+/RVkDUql+Xh8jLrD2Pp0vQQkVp80bYZ/pdfmRDHoUhwezH5l6ZIvIt5ZdBeud0loYciAhzs7nz9GQVaQVzVicUBhsLrufAdEbwGnxXpj9Ik9M5Mp5LEsDTo56wru840vhlDcIZAamvnw0dWDrKOeDV2zDfCm2gh/EUwIDAQAB",
-  "name": "Nexus Core Connect",
-  "version": "0.2.0",
-  "description": "Pair this browser with Nexus Core using a code, then let Nexus open, read and drive tabs. You stay in control.",
+  "name": "Nexus Browser Control",
+  "version": "0.3.0",
+  "description": "Pair this browser with Nexus Core and/or NexCLI using a code, then let them open, read and drive tabs. You stay in control.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon-16.png",
@@ -12,7 +12,7 @@
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "Nexus Core Connect",
+    "default_title": "Nexus Browser Control",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

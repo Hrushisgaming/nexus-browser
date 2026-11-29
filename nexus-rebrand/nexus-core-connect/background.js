@@ -20,7 +20,6 @@ import { requestConfirmation, getConfirmDetails, answerConfirm, denyAllConfirmat
 import * as cdp from "./cdp.js";
 
 const AGENT_VERSION = chrome.runtime.getManifest().version;
-const DEFAULT_HOST = "127.0.0.1:8765";
 const PING_MS = 20000;
 const WATCHDOG_ALARM = "nexus-watchdog";
 const NEXUS_GROUP = "Nexus";
@@ -32,86 +31,93 @@ const CAPABILITIES = [
 ];
 
 // ---------------------------------------------------------------- state
-const rt = {
-  ws: null,
-  status: "unpaired", // unpaired | connecting | connected | disconnected | paused
-  detail: "",
-  pingTimer: null,
-  retryTimer: null,
-  retryMs: 1000,
-  wantConnected: false,
-  authRequestId: null,
-  pendingPair: null,
-  busy: 0,
-  loaded: false,
-  cfg: { host: DEFAULT_HOST, deviceId: "", deviceSecret: "", deviceName: "", paused: false },
+// Two independent gateways: Nexus Core (Nexus Connect) and NexCLI's browser bridge. Each has its own
+// socket, pairing and credentials. Safety settings, pause, the Nexus tab group and the activity log are shared.
+const TARGETS = {
+  core: { label: "Nexus Core", defaultHost: "127.0.0.1:8765", chat: true },
+  nex: { label: "NexCLI", defaultHost: "127.0.0.1:8766", chat: false },
 };
-const acks = new Map(); // request_id -> { resolve, timer }   (replies to chat_message)
-
-async function loadCfg() {
-  if (rt.loaded) return rt.cfg;
-  const stored = (await chrome.storage.local.get("nexus")).nexus || {};
-  rt.cfg = { ...rt.cfg, ...stored };
-  rt.loaded = true;
-  return rt.cfg;
-}
-async function saveCfg(patch) {
-  rt.cfg = { ...rt.cfg, ...patch };
-  await chrome.storage.local.set({ nexus: rt.cfg });
-}
-const isPaired = () => Boolean(rt.cfg.deviceId && rt.cfg.deviceSecret);
-
-// ---------------------------------------------------------------- status / badge
-function publicStatus() {
-  return {
-    status: rt.status,
-    detail: rt.detail,
-    host: rt.cfg.host,
-    deviceId: rt.cfg.deviceId,
-    deviceName: rt.cfg.deviceName,
-    paired: isPaired(),
-    paused: rt.cfg.paused,
+const rt = { busy: 0, loaded: false, cfg: { paused: false, links: {} } };
+const links = {};
+for (const [id, t] of Object.entries(TARGETS)) {
+  links[id] = {
+    id, ...t, ws: null, status: "unpaired", detail: "", pingTimer: null, retryTimer: null, retryMs: 1000,
+    wantConnected: false, authRequestId: null, pendingPair: null,
   };
 }
-function setStatus(status, detail = "") {
-  rt.status = status;
-  rt.detail = detail;
-  const shown = rt.cfg.paused && isPaired() ? "paused" : status;
+const acks = new Map(); // request_id -> { resolve, timer }   (replies to chat_message)
+
+const blankLink = (id) => ({ host: TARGETS[id].defaultHost, deviceId: "", deviceSecret: "", deviceName: "" });
+async function loadCfg() {
+  if (rt.loaded) return rt.cfg;
+  const store = await chrome.storage.local.get(["nexus2", "nexus"]);
+  let cfg = store.nexus2;
+  if (!cfg) { // 0.2.0 kept one connection (Nexus Core) under "nexus"
+    const o = store.nexus || {};
+    cfg = { paused: !!o.paused, links: { core: { host: o.host, deviceId: o.deviceId, deviceSecret: o.deviceSecret, deviceName: o.deviceName } } };
+  }
+  cfg.links = cfg.links || {};
+  for (const id of Object.keys(TARGETS)) {
+    const mine = Object.fromEntries(Object.entries(cfg.links[id] || {}).filter(([, v]) => v !== undefined && v !== null));
+    cfg.links[id] = { ...blankLink(id), ...mine };
+  }
+  rt.cfg = cfg;
+  rt.loaded = true;
+  return cfg;
+}
+async function saveCfg() { await chrome.storage.local.set({ nexus2: rt.cfg }); }
+const lc = (L) => rt.cfg.links[L.id];
+const isPaired = (L) => Boolean(lc(L).deviceId && lc(L).deviceSecret);
+const anyPaired = () => Object.values(links).some(isPaired);
+const anyOpen = () => Object.values(links).some((L) => L.ws && L.ws.readyState === WebSocket.OPEN);
+
+// ---------------------------------------------------------------- status / badge
+function linkStatus(L) {
+  const c = lc(L);
+  return { id: L.id, label: L.label, chat: L.chat, status: L.status, detail: L.detail, host: c.host,
+    deviceId: c.deviceId, deviceName: c.deviceName, paired: isPaired(L) };
+}
+function publicStatus() {
+  return { paused: rt.cfg.paused, links: Object.fromEntries(Object.values(links).map((L) => [L.id, linkStatus(L)])) };
+}
+function updateBadge() {
+  const paired = Object.values(links).filter(isPaired);
+  let shown = "unpaired";
+  if (paired.length) {
+    if (rt.cfg.paused) shown = "paused";
+    else if (paired.some((L) => L.status === "connected")) shown = "connected";
+    else if (paired.some((L) => L.status === "connecting")) shown = "connecting";
+    else shown = "disconnected";
+  }
   const badge = {
-    connected: ["ON", "#16a34a"],
-    connecting: ["…", "#d97706"],
-    disconnected: ["!", "#d97706"],
-    paused: ["II", "#6b7280"],
-    unpaired: ["", "#000000"],
-  }[shown] || ["", "#000000"];
-  chrome.action.setBadgeText({ text: badge[0] }).catch(() => {});
+    connected: ["ON", "#16a34a"], connecting: ["…", "#d97706"], disconnected: ["!", "#d97706"],
+    paused: ["II", "#6b7280"], unpaired: ["", "#000000"],
+  }[shown];
+  chrome.action.setBadgeText({ text: rt.busy > 0 ? "▶" : badge[0] }).catch(() => {});
   chrome.action.setBadgeBackgroundColor({ color: badge[1] }).catch(() => {});
   chrome.runtime.sendMessage({ event: "status", ...publicStatus() }).catch(() => {});
 }
-function refreshStatus() {
-  if (!isPaired() && !rt.pendingPair) return setStatus("unpaired", rt.detail);
-  if (rt.ws && rt.status === "connected" && rt.cfg.paused) return setStatus("paused", "Control is paused.");
-  if (rt.status === "paused" && !rt.cfg.paused) return setStatus("connected", "");
+function setStatus(L, status, detail = "") {
+  L.status = status;
+  L.detail = detail;
+  updateBadge();
 }
 function flashBadge(ok) {
   chrome.action.setBadgeText({ text: ok ? "✓" : "✗" }).catch(() => {});
   chrome.action.setBadgeBackgroundColor({ color: ok ? "#16a34a" : "#dc2626" }).catch(() => {});
-  setTimeout(() => setStatus(rt.status, rt.detail), 2000);
+  setTimeout(updateBadge, 2000);
 }
 
 async function setPaused(paused) {
   await loadCfg();
-  await saveCfg({ paused: !!paused });
+  rt.cfg.paused = !!paused;
+  await saveCfg();
   if (paused) {
     denyAllConfirmations();
     await cdp.detachAll();
   }
-  if (rt.status === "connected" || rt.status === "paused") {
-    setStatus(paused ? "paused" : "connected", paused ? "Control is paused." : "");
-  } else {
-    setStatus(rt.status, rt.detail);
-  }
-  if (rt.ws) send(rt.ws, "event", { event: paused ? "paused" : "resumed", source: "user" });
+  updateBadge();
+  for (const L of Object.values(links)) if (L.ws) send(L.ws, "event", { event: paused ? "paused" : "resumed", source: "user" });
   logActivity({ kind: "control", summary: paused ? "Control paused" : "Control resumed" });
 }
 const assertNotPaused = () => {
@@ -134,11 +140,11 @@ function send(sock, type, payload, requestId) {
   sock.send(JSON.stringify(envelope(type, payload, requestId)));
   return true;
 }
-function normalizeHost(raw) {
+function normalizeHost(raw, def) {
   let h = String(raw || "").trim().replace(/^wss?:\/\//i, "").replace(/\/.*$/, "");
-  if (!h) h = DEFAULT_HOST;
-  if (!/^[\w.\-\[\]:]+$/.test(h)) throw new Error("That address doesn't look right. Use something like 127.0.0.1:8765.");
-  if (!/:\d+$/.test(h)) h += ":8765";
+  if (!h) h = def;
+  if (!/^[\w.\-\[\]:]+$/.test(h)) throw new Error(`That address doesn't look right. Use something like ${def}.`);
+  if (!/:\d+$/.test(h)) h += ":" + def.split(":")[1];
   return h.replace(/^localhost(?=:)/i, "127.0.0.1");
 }
 function defaultDeviceName() {
@@ -147,95 +153,96 @@ function defaultDeviceName() {
 }
 
 // ---------------------------------------------------------------- connection
-function clearTimers() {
-  clearInterval(rt.pingTimer); rt.pingTimer = null;
-  clearTimeout(rt.retryTimer); rt.retryTimer = null;
+function clearTimers(L) {
+  clearInterval(L.pingTimer); L.pingTimer = null;
+  clearTimeout(L.retryTimer); L.retryTimer = null;
 }
-function closeSocket() {
-  const sock = rt.ws;
-  rt.ws = null;
-  clearInterval(rt.pingTimer); rt.pingTimer = null;
+function closeSocket(L) {
+  const sock = L.ws;
+  L.ws = null;
+  clearInterval(L.pingTimer); L.pingTimer = null;
   if (sock) { try { sock.close(1000, "closing"); } catch (_) { /* ignore */ } }
 }
 
-function openSocket({ onOpen }) {
-  closeSocket();
-  const sock = new WebSocket(`ws://${rt.cfg.host}/ws`);
-  rt.ws = sock;
-  sock.onopen = () => { if (sock === rt.ws) onOpen(sock); };
-  sock.onmessage = (ev) => { if (sock === rt.ws) onFrame(sock, ev.data); };
+function openSocket(L, { onOpen }) {
+  closeSocket(L);
+  const sock = new WebSocket(`ws://${lc(L).host}/ws`);
+  L.ws = sock;
+  sock.onopen = () => { if (sock === L.ws) onOpen(sock); };
+  sock.onmessage = (ev) => { if (sock === L.ws) onFrame(L, sock, ev.data); };
   sock.onerror = () => { /* onclose follows with details */ };
   sock.onclose = () => {
-    if (sock !== rt.ws) return;
-    rt.ws = null;
-    clearInterval(rt.pingTimer); rt.pingTimer = null;
-    cdp.detachAll().catch(() => {});
-    if (rt.pendingPair) {
-      const p = rt.pendingPair; rt.pendingPair = null;
-      p.reject(new Error(`Couldn't reach Nexus Core at ${rt.cfg.host}. Is it running?`));
+    if (sock !== L.ws) return;
+    L.ws = null;
+    clearInterval(L.pingTimer); L.pingTimer = null;
+    if (!anyOpen()) cdp.detachAll().catch(() => {}); // another gateway may still be mid-action
+    if (L.pendingPair) {
+      const p = L.pendingPair; L.pendingPair = null;
+      p.reject(new Error(`Couldn't reach ${L.label} at ${lc(L).host}. Is it running?`));
     }
-    if (rt.wantConnected && isPaired()) {
-      setStatus("connecting", "Reconnecting to Nexus Core…");
-      scheduleRetry();
+    if (L.wantConnected && isPaired(L)) {
+      setStatus(L, "connecting", `Reconnecting to ${L.label}…`);
+      scheduleRetry(L);
     } else {
-      refreshStatus();
+      setStatus(L, isPaired(L) ? "disconnected" : "unpaired", L.detail);
     }
   };
 }
 
-function scheduleRetry() {
-  clearTimeout(rt.retryTimer);
-  const wait = rt.retryMs;
-  rt.retryMs = Math.min(rt.retryMs * 2, 30000);
-  rt.retryTimer = setTimeout(() => { connectWithSavedCredentials().catch(() => {}); }, wait);
+function scheduleRetry(L) {
+  clearTimeout(L.retryTimer);
+  const wait = L.retryMs;
+  L.retryMs = Math.min(L.retryMs * 2, 30000);
+  L.retryTimer = setTimeout(() => { connectWithSavedCredentials(L).catch(() => {}); }, wait);
 }
 
-async function connectWithSavedCredentials() {
+async function connectWithSavedCredentials(L) {
   await loadCfg();
-  if (!isPaired()) return setStatus("unpaired", rt.detail);
-  if (rt.ws && (rt.ws.readyState === WebSocket.OPEN || rt.ws.readyState === WebSocket.CONNECTING)) return;
-  rt.wantConnected = true;
-  if (rt.status !== "connecting") setStatus("connecting", "Connecting to Nexus Core…");
-  openSocket({
+  if (!isPaired(L)) return setStatus(L, "unpaired", L.detail);
+  if (L.ws && (L.ws.readyState === WebSocket.OPEN || L.ws.readyState === WebSocket.CONNECTING)) return;
+  L.wantConnected = true;
+  if (L.status !== "connecting") setStatus(L, "connecting", `Connecting to ${L.label}…`);
+  openSocket(L, {
     onOpen: (sock) => {
-      rt.authRequestId = newId();
+      L.authRequestId = newId();
       send(sock, "authenticate", {
-        device_id: rt.cfg.deviceId,
-        device_secret: rt.cfg.deviceSecret,
+        device_id: lc(L).deviceId,
+        device_secret: lc(L).deviceSecret,
         capabilities: CAPABILITIES,
         agent_version: AGENT_VERSION,
-      }, rt.authRequestId);
+      }, L.authRequestId);
     },
   });
 }
 
-function startPing(sock) {
-  clearInterval(rt.pingTimer);
+function startPing(L, sock) {
+  clearInterval(L.pingTimer);
   // Pings also keep the MV3 service worker alive while connected.
-  rt.pingTimer = setInterval(() => send(sock, "ping", {}), PING_MS);
+  L.pingTimer = setInterval(() => send(sock, "ping", {}), PING_MS);
 }
 
-async function pair({ code, host, deviceName }) {
+async function pair(L, { code, host, deviceName }) {
   await loadCfg();
+  const c = lc(L);
   code = String(code || "").replace(/\D/g, "");
-  if (code.length !== 6) throw new Error("Enter the 6-digit code from Nexus Core.");
-  const normalizedHost = normalizeHost(host);
-  const name = (deviceName || "").trim() || rt.cfg.deviceName || defaultDeviceName();
-  const previousHost = rt.cfg.host;
-  rt.wantConnected = false;
-  clearTimers();
-  rt.cfg = { ...rt.cfg, host: normalizedHost };
-  setStatus("connecting", "Pairing…");
+  if (code.length !== 6) throw new Error(`Enter the 6-digit code from ${L.label}.`);
+  const normalizedHost = normalizeHost(host, L.defaultHost);
+  const name = (deviceName || "").trim() || c.deviceName || defaultDeviceName();
+  const previousHost = c.host;
+  L.wantConnected = false;
+  clearTimers(L);
+  c.host = normalizedHost;
+  setStatus(L, "connecting", "Pairing…");
 
   const approved = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
-      rt.pendingPair = null; closeSocket();
-      reject(new Error("Nexus Core didn't answer. Check that it's running and the address is right."));
+      L.pendingPair = null; closeSocket(L);
+      reject(new Error(`${L.label} didn't answer. Check that it's running and the address is right.`));
     }, 10000);
     const done = (fn) => (v) => { clearTimeout(timeout); fn(v); };
     const requestId = newId();
-    rt.pendingPair = { requestId, resolve: done(resolve), reject: done(reject) };
-    openSocket({
+    L.pendingPair = { requestId, resolve: done(resolve), reject: done(reject) };
+    openSocket(L, {
       onOpen: (sock) => {
         send(sock, "pair_request", {
           pairing_code: code,
@@ -250,72 +257,73 @@ async function pair({ code, host, deviceName }) {
       },
     });
   }).catch((err) => {
-    if (isPaired()) {
+    if (isPaired(L)) {
       // Keep the existing pairing working if a re-pair attempt fails.
-      rt.cfg = { ...rt.cfg, host: previousHost };
-      connectWithSavedCredentials().catch(() => {});
+      c.host = previousHost;
+      connectWithSavedCredentials(L).catch(() => {});
     } else {
-      setStatus("unpaired", "");
+      setStatus(L, "unpaired", "");
     }
     throw err;
   });
 
-  await saveCfg({
-    host: normalizedHost,
-    deviceId: approved.device.device_id,
-    deviceSecret: approved.device_secret,
+  Object.assign(c, {
+    host: normalizedHost, deviceId: approved.device.device_id, deviceSecret: approved.device_secret,
     deviceName: approved.device.name || name,
   });
+  await saveCfg();
   // pair_approved does not log this socket in; authenticate on it right away.
-  rt.wantConnected = true;
-  rt.retryMs = 1000;
-  const sock = rt.ws;
+  L.wantConnected = true;
+  L.retryMs = 1000;
+  const sock = L.ws;
   if (sock && sock.readyState === WebSocket.OPEN) {
-    rt.authRequestId = newId();
+    L.authRequestId = newId();
     send(sock, "authenticate", {
-      device_id: rt.cfg.deviceId, device_secret: rt.cfg.deviceSecret,
+      device_id: c.deviceId, device_secret: c.deviceSecret,
       capabilities: CAPABILITIES, agent_version: AGENT_VERSION,
-    }, rt.authRequestId);
+    }, L.authRequestId);
   } else {
-    await connectWithSavedCredentials();
+    await connectWithSavedCredentials(L);
   }
   return publicStatus();
 }
 
-async function unpair() {
+async function unpair(L) {
   await loadCfg();
-  rt.wantConnected = false;
-  clearTimers();
-  const sock = rt.ws;
-  if (sock) send(sock, "device_offline", {});
-  closeSocket();
-  denyAllConfirmations();
-  await cdp.detachAll();
-  await saveCfg({ deviceId: "", deviceSecret: "", deviceName: "", paused: false });
-  setStatus("unpaired", "");
+  L.wantConnected = false;
+  clearTimers(L);
+  if (L.ws) send(L.ws, "device_offline", {});
+  closeSocket(L);
+  if (!anyOpen()) {
+    denyAllConfirmations();
+    await cdp.detachAll();
+  }
+  Object.assign(lc(L), { deviceId: "", deviceSecret: "", deviceName: "" });
+  await saveCfg();
+  setStatus(L, "unpaired", "");
   return publicStatus();
 }
 
 // ---------------------------------------------------------------- incoming frames
-function onFrame(sock, raw) {
+function onFrame(L, sock, raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch (_) { return; }
   const type = String(msg.type || "").toLowerCase();
   const payload = msg.payload || {};
 
   if (type === "pair_approved") {
-    if (rt.pendingPair && msg.request_id === rt.pendingPair.requestId) {
-      const p = rt.pendingPair; rt.pendingPair = null;
+    if (L.pendingPair && msg.request_id === L.pendingPair.requestId) {
+      const p = L.pendingPair; L.pendingPair = null;
       if (payload.device && payload.device_secret) p.resolve(payload);
-      else p.reject(new Error("Nexus Core approved the pairing but sent no credentials."));
+      else p.reject(new Error(`${L.label} approved the pairing but sent no credentials.`));
     }
     return;
   }
   if (type === "device_online") {
-    if (rt.authRequestId && msg.request_id === rt.authRequestId) {
-      rt.retryMs = 1000;
-      startPing(sock);
-      setStatus(rt.cfg.paused ? "paused" : "connected", rt.cfg.paused ? "Control is paused." : "");
+    if (L.authRequestId && msg.request_id === L.authRequestId) {
+      L.retryMs = 1000;
+      startPing(L, sock);
+      setStatus(L, "connected", "");
     }
     return;
   }
@@ -328,25 +336,26 @@ function onFrame(sock, raw) {
     const text = String(payload.error || "Unknown error");
     const waiting = acks.get(msg.request_id);
     if (waiting) { acks.delete(msg.request_id); clearTimeout(waiting.timer); waiting.resolve({ success: false, error: text }); return; }
-    if (rt.pendingPair && msg.request_id === rt.pendingPair.requestId) {
-      const p = rt.pendingPair; rt.pendingPair = null;
+    if (L.pendingPair && msg.request_id === L.pendingPair.requestId) {
+      const p = L.pendingPair; L.pendingPair = null;
       p.reject(new Error(/invalid or expired/i.test(text)
-        ? "That code is invalid or has expired. Ask Nexus Core for a new one."
+        ? `That code is invalid or has expired. Ask ${L.label} for a new one.`
         : text));
       return;
     }
-    if (rt.authRequestId && msg.request_id === rt.authRequestId) {
-      // Credentials were revoked or the device was forgotten in Nexus Core.
-      rt.wantConnected = false;
-      clearTimers();
-      closeSocket();
-      saveCfg({ deviceId: "", deviceSecret: "", deviceName: "" }).then(() =>
-        setStatus("unpaired", "Nexus Core no longer recognises this browser. Pair again with a new code."));
+    if (L.authRequestId && msg.request_id === L.authRequestId) {
+      // Credentials were revoked or the device was forgotten on the other side.
+      L.wantConnected = false;
+      clearTimers(L);
+      closeSocket(L);
+      Object.assign(lc(L), { deviceId: "", deviceSecret: "", deviceName: "" });
+      saveCfg().then(() =>
+        setStatus(L, "unpaired", `${L.label} no longer recognises this browser. Pair again with a new code.`));
     }
     return;
   }
   if (type === "execute") {
-    handleExecute(sock, msg);
+    handleExecute(L, sock, msg);
     return;
   }
   // pong, capabilities, notification, ...: nothing to do
@@ -361,7 +370,7 @@ function fail(code, message) {
 const BLOCKED_CODES = new Set(["SITE_BLOCKED", "TAB_NOT_SHARED", "NO_AGENT_TAB", "PAUSED"]);
 const DENIED_CODES = new Set(["USER_DENIED", "USER_NO_RESPONSE"]);
 
-async function handleExecute(sock, msg) {
+async function handleExecute(L, sock, msg) {
   const requestId = msg.request_id;
   const payload = msg.payload || {};
   const name = String(payload.action || "").trim().toLowerCase();
@@ -394,8 +403,8 @@ async function handleExecute(sock, msg) {
     reply({ success: false, error: detail, error_code: code });
   } finally {
     rt.busy -= 1;
-    if (rt.busy === 0) setStatus(rt.status, rt.detail);
-    logActivity({ action: resolvedName, host: ctx.host, summary: ctx.summary || resolvedName, outcome, detail });
+    if (rt.busy === 0) updateBadge();
+    logActivity({ action: resolvedName, host: ctx.host, summary: (ctx.summary || resolvedName) + ` [${L.label}]`, outcome, detail });
   }
 }
 
@@ -1321,9 +1330,10 @@ async function readFromTab(tab) {
 // kind: "selection" | "page" | "link". Throws a user-readable Error on failure.
 async function sendToNexus({ kind, tab, selectionText, linkUrl, note }) {
   await loadCfg();
-  if (!isPaired()) throw new Error("This browser isn't paired with Nexus Core yet.");
-  const sock = rt.ws;
-  if (!sock || sock.readyState !== WebSocket.OPEN || (rt.status !== "connected" && rt.status !== "paused")) {
+  const L = links.core; // NexCLI has no chat inbox, so "Send to Nexus" always goes to Nexus Core
+  if (!isPaired(L)) throw new Error("This browser isn't paired with Nexus Core yet.");
+  const sock = L.ws;
+  if (!sock || sock.readyState !== WebSocket.OPEN || L.status !== "connected") {
     throw new Error("Not connected to Nexus Core right now.");
   }
   const settings = await getSettings();
@@ -1356,7 +1366,7 @@ async function sendToNexus({ kind, tab, selectionText, linkUrl, note }) {
   send(sock, "chat_message", {
     source: "browser", kind, url, title, text, truncated,
     instruction: String(note || "").trim().slice(0, 1000),
-    device_name: rt.cfg.deviceName,
+    device_name: lc(L).deviceName,
   }, requestId);
   const result = await reply;
   const ok = !!(result && result.success);
@@ -1397,7 +1407,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   await loadCfg();
-  if (command === "toggle-pause") { if (isPaired()) await setPaused(!rt.cfg.paused); return; }
+  if (command === "toggle-pause") { if (anyPaired()) await setPaused(!rt.cfg.paused); return; }
   if (command === "send-selection") return sendAndFlash({ kind: "selection", tab });
 });
 
@@ -1408,9 +1418,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     await loadCfg();
     switch (msg.cmd) {
       case "getStatus": return publicStatus();
-      case "pair": return await pair(msg);
-      case "unpair": return await unpair();
-      case "reconnect": rt.retryMs = 1000; await connectWithSavedCredentials(); return publicStatus();
+      case "pair": return await pair(links[msg.target] || links.core, msg);
+      case "unpair": return await unpair(links[msg.target] || links.core);
+      case "reconnect": { const L = links[msg.target] || links.core; L.retryMs = 1000; await connectWithSavedCredentials(L); return publicStatus(); }
       case "setPaused": await setPaused(!!msg.paused); return publicStatus();
       case "getSettings": return { settings: await getSettings() };
       case "saveSettings": {
@@ -1459,8 +1469,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 async function boot() {
   await loadCfg();
   cdp.releaseLeftovers();
-  if (isPaired()) await connectWithSavedCredentials();
-  else setStatus("unpaired", "");
+  for (const L of Object.values(links)) {
+    if (isPaired(L)) await connectWithSavedCredentials(L);
+    else setStatus(L, "unpaired", "");
+  }
 }
 chrome.runtime.onStartup.addListener(() => { boot(); });
 chrome.runtime.onInstalled.addListener(() => {
@@ -1472,7 +1484,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== WATCHDOG_ALARM) return;
   await loadCfg();
   cdp.detachIdle().catch(() => {});
-  if (isPaired() && (!rt.ws || rt.ws.readyState === WebSocket.CLOSED)) connectWithSavedCredentials();
+  for (const L of Object.values(links)) if (isPaired(L) && (!L.ws || L.ws.readyState === WebSocket.CLOSED)) connectWithSavedCredentials(L);
 });
 chrome.alarms.get(WATCHDOG_ALARM).then((a) => { if (!a) chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: 0.5 }); });
 boot();

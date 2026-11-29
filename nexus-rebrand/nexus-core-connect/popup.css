@@ -45,3 +45,12 @@ select { margin-bottom: 8px; }
 .activity small { color: #9aa7c0; }
 .activity .error span, .activity .denied span, .activity .blocked span { color: #fca5a5; }
 details > button { margin-top: 4px; }
+
+/* --- v0.3: two gateways --- */
+.card.link { margin: 8px 0; }
+.card.link .status { margin-bottom: 4px; }
+.card.link .status .muted { margin-left: auto; font-size: 12px; }
+.card.link .detail { margin: 2px 0 6px; }
+.card.link .buttons { margin-top: 8px; }
+.card.link button.primary { margin-top: 10px; }
+input.code { font-size: 22px; letter-spacing: 6px; text-align: center; font-variant-numeric: tabular-nums; }
