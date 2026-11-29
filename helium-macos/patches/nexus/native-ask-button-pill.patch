@@ -15,8 +15,8 @@ diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui
 +  // and a little room on both sides so it does not touch the buttons next to it. The fill and the icon color
 +  // go through the button's own color ids (a plain SetBackground would be replaced when the theme updates,
 +  // and Helium sets the stock ids to the flat toolbar color, which is why the button had no fill).
-+  nexus_ask_button_->SetBackgroundFrameActiveColorId(ui::kColorSysTonalContainer);
-+  nexus_ask_button_->SetBackgroundFrameInactiveColorId(ui::kColorSysTonalContainer);
++  nexus_ask_button_->SetBackgroundFrameActiveColorId(ui::kColorSysSurface3);
++  nexus_ask_button_->SetBackgroundFrameInactiveColorId(ui::kColorSysSurface3);
 +  nexus_ask_button_->SetForegroundFrameActiveColorId(ui::kColorSysPrimary);
 +  nexus_ask_button_->SetForegroundFrameInactiveColorId(ui::kColorSysPrimary);
 +  nexus_ask_button_->UpdateColors();

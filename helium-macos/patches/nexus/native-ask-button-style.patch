@@ -21,8 +21,8 @@ index 02e4db9..d27a813 100644
 +    nexus_ask_button_->SetWidthFactor(1.0f);
 +    // Slightly blue fill and a blue crosshair + label (the Ask Gemini look). Helium turns the stock color ids
 +    // into the flat toolbar color, which left this button without any fill.
-+    nexus_ask_button_->SetBackgroundFrameActiveColorId(ui::kColorSysTonalContainer);
-+    nexus_ask_button_->SetBackgroundFrameInactiveColorId(ui::kColorSysTonalContainer);
++    nexus_ask_button_->SetBackgroundFrameActiveColorId(ui::kColorSysSurface3);
++    nexus_ask_button_->SetBackgroundFrameInactiveColorId(ui::kColorSysSurface3);
 +    nexus_ask_button_->SetForegroundFrameActiveColorId(ui::kColorSysPrimary);
 +    nexus_ask_button_->SetForegroundFrameInactiveColorId(ui::kColorSysPrimary);
 +    nexus_ask_button_->UpdateColors();
@@ -63,7 +63,7 @@ index 95a031c..2edadc0 100644
  #include "extensions/common/extension_id.h"
  #include "chrome/browser/ui/tabs/public/tab_features.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
-@@ -733,12 +733,20 @@ void ToolbarView::Init() {
+@@ -733,12 +733,21 @@ void ToolbarView::Init() {
  
    // Nexus: "Ask Nexus" button, right after the extensions and the other toolbar buttons and
    // directly left of the profile button. Hidden until UpdateNexusAskButton() shows it.
@@ -79,10 +79,11 @@ index 95a031c..2edadc0 100644
 +      /*show_close_button=*/false));
 +  // A nudge button starts at width 0 and is meant to be animated open; Nexus keeps it open.
 +  nexus_ask_button_->SetWidthFactor(1.0f);
-+  // In a narrow window the whole button drops out instead of being squashed or overlapping its neighbours.
++  // Same fixed-size flex rule as the back, reload and avatar buttons. The earlier kPreferredSnapToZero rule let the
++  // toolbar's flex layout collapse the button to nothing in the vertical, compact and dynamic layouts.
 +  nexus_ask_button_->SetProperty(
 +      views::kFlexBehaviorKey,
-+      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferredSnapToZero,
++      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
 +                               views::MaximumFlexSizeRule::kPreferred));
    nexus_ask_button_->SetTooltipText(u"Ask Nexus");
    nexus_ask_button_->GetViewAccessibility().SetName(u"Ask Nexus");

@@ -53,3 +53,9 @@ the line, and the patch is only ~280 lines.
   those ids. Both buttons (tab strip and toolbar) now set their own color ids: tonal blue fill, blue crosshair + label
   (Set{Background,Foreground}Frame{Active,Inactive}ColorId + UpdateColors). The toolbar one also gets a thin tonal outline.
 - NOT compiled. If the build breaks, send the first error lines.
+
+## Update 2026-11-29: still missing in vertical/compact/dynamic, fill too strong
+- Toolbar button: dropped `kPreferredSnapToZero` for the plain fixed `kPreferred/kPreferred` rule the back/reload/avatar
+  buttons use (suspected cause: the toolbar's flex layout collapsed the button to zero width). Not confirmed without a
+  build; if it is still missing, the next suspect is the toolbar layout hiding children it does not know.
+- Fill is now `kColorSysSurface3` (faint primary tint, like Ask Gemini) instead of `kColorSysTonalContainer` (too blue).
