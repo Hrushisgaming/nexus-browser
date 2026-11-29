@@ -55,7 +55,7 @@ index 08d049a..95a031c 100644
    UpdateDynamicNewTabButton();
  
    if (vertical_tabs_collapse_button_) {
-@@ -2301,6 +2325,32 @@ bool ToolbarView::ShouldShowToolbarNewTabButton() const {
+@@ -2301,6 +2325,31 @@ bool ToolbarView::ShouldShowToolbarNewTabButton() const {
    return IsDynamicLayout();
  }
  
@@ -78,11 +78,10 @@ index 08d049a..95a031c 100644
 +  // Classic layout: the button is at the right end of the tab strip. Every other layout: here.
 +  const bool in_toolbar =
 +      IsCompactLayout() || IsDynamicLayout() || IsVerticalLayout();
-+  const bool zen_hide = browser_view_->IsZenModeEnabledForLayout() &&
-+                        !browser_view_->IsZenModeSideChromePinned();
++  // Not hidden in Zen mode: with Zen on the toolbar is only revealed on demand, and when it is revealed the button
++  // should be there (hiding it like the collapse button made it vanish in every non-classic layout).
 +  nexus_ask_button_->SetVisible(in_toolbar &&
-+                                nexus_ask_button_shown_.GetValue() &&
-+                                !zen_hide);
++                                nexus_ask_button_shown_.GetValue());
 +}
 +
  void ToolbarView::UpdateVerticalTabsCollapseButton() {

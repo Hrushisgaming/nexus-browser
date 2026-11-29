@@ -59,3 +59,9 @@ the line, and the patch is only ~280 lines.
   buttons use (suspected cause: the toolbar's flex layout collapsed the button to zero width). Not confirmed without a
   build; if it is still missing, the next suspect is the toolbar layout hiding children it does not know.
 - Fill is now `kColorSysSurface3` (faint primary tint, like Ask Gemini) instead of `kColorSysTonalContainer` (too blue).
+
+## Update 2026-11-29 (2): the real reason it never showed outside classic
+UpdateNexusAskButton() copied the vertical-tabs collapse button's `zen_hide` rule (hide when Zen mode is on and the side
+chrome is not pinned). Zen mode is a global Helium setting that applies to every non-classic layout, so with Zen on the
+button was hidden in vertical, compact and dynamic, while classic (tab-strip button, no Zen rule) worked. The Zen rule is
+removed. Found by applying Helium's toolbar patches to the real Chromium 155 toolbar_view.cc and reading the result.
