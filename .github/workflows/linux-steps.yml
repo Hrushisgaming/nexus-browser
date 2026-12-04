@@ -177,6 +177,58 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     if: needs.build_part_09.outputs.status == 'running'
     needs: build_part_09
+    outputs:
+      status: ${{ steps.build.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/assemble-tree
+        with: { os: linux }
+      - uses: ./.github/actions/build
+        id: build
+
+  build_part_11:
+    runs-on: ${{ inputs.runs-on }}
+    if: needs.build_part_10.outputs.status == 'running'
+    needs: build_part_10
+    outputs:
+      status: ${{ steps.build.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/assemble-tree
+        with: { os: linux }
+      - uses: ./.github/actions/build
+        id: build
+
+  build_part_12:
+    runs-on: ${{ inputs.runs-on }}
+    if: needs.build_part_11.outputs.status == 'running'
+    needs: build_part_11
+    outputs:
+      status: ${{ steps.build.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/assemble-tree
+        with: { os: linux }
+      - uses: ./.github/actions/build
+        id: build
+
+  build_part_13:
+    runs-on: ${{ inputs.runs-on }}
+    if: needs.build_part_12.outputs.status == 'running'
+    needs: build_part_12
+    outputs:
+      status: ${{ steps.build.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/assemble-tree
+        with: { os: linux }
+      - uses: ./.github/actions/build
+        id: build
+
+  build_part_14:
+    runs-on: ${{ inputs.runs-on }}
+    if: needs.build_part_13.outputs.status == 'running'
+    needs: build_part_13
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/assemble-tree
@@ -188,8 +240,8 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     if: ${{ !cancelled() && !failure()
             && contains(fromJSON('["success", "skipped"]'),
-                        needs.build_part_10.result) }}
-    needs: build_part_10
+                        needs.build_part_14.result) }}
+    needs: build_part_14
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/assemble-tree
