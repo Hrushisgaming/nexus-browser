@@ -42,7 +42,7 @@ async function run() {
 
     if (upload_final) {
         const finalDirectory = core.getInput('final_directory', {required: true});
-        const globber = await glob.create(path.join(finalDirectory, 'helium*'),
+        const globber = await glob.create(path.join(finalDirectory, 'nexus*'),
             {matchDirectories: false});
         let packageList = await globber.glob();
         const finalArtifactName = arm ? 'nexus-arm64' : 'nexus-x86_64';
