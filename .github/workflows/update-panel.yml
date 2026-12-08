@@ -1,0 +1,74 @@
+name: Update Nexus side panel (macOS, no compile)
+
+# Runs by itself when the side panel changes on main. It takes the DMG from the newest full macOS build,
+# swaps in the current nexus-rebrand/nexus-chat, re-signs (ad-hoc) and uploads a new DMG in a few minutes.
+# Changes to the browser itself (patches, C++) still need the full "Build Nexus for macOS (arm64)".
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'nexus-rebrand/nexus-chat/**'
+      - 'nexus-rebrand/nexus_builtin.py'
+      - '.github/workflows/update-panel.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: update-panel
+  cancel-in-progress: true
+
+jobs:
+  repack:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Get the DMG of the newest full build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=Nexus-arm64-dmg&per_page=30" \
+            --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .id // empty')
+          [ -n "$id" ] || { echo "::error::No full macOS build is stored. Run 'Build Nexus for macOS (arm64)' once."; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > base.zip
+          unzip -q base.zip -d base
+
+      - name: Swap in the current side panel
+        run: |
+          set -euo pipefail
+          dmg=$(find base -name '*.dmg' | head -1)
+          mkdir mnt stage
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$PWD/mnt"
+          ditto mnt/Nexus.app stage/Nexus.app
+          hdiutil detach "$PWD/mnt"
+          # The converter is built during the full build and not kept in git: carry it over.
+          old=stage/Nexus.app/Contents/Resources/nexus-extensions/nexus-convert
+          if [ -f "$old/index.html" ] && [ ! -f nexus-rebrand/nexus-convert/index.html ]; then
+            mkdir -p nexus-rebrand/nexus-convert
+            cp -R "$old/." nexus-rebrand/nexus-convert/
+          fi
+          python3 nexus-rebrand/nexus_builtin.py stage/Nexus.app --native
+          cmp nexus-rebrand/nexus-chat/manifest.json stage/Nexus.app/Contents/Resources/nexus-extensions/nexus-chat/manifest.json
+          xattr -cr stage/Nexus.app
+          codesign --force --deep --sign - --timestamp=none stage/Nexus.app
+          codesign --verify --deep --strict stage/Nexus.app
+
+      - name: Make the DMG
+        run: |
+          set -euo pipefail
+          ln -s /Applications stage/Applications
+          mkdir out
+          hdiutil create -volname Nexus -srcfolder stage -format UDZO "out/nexus_arm64-macos_panel-${GITHUB_SHA::7}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nexus-arm64-dmg-updated
+          path: out/*.dmg
+          compression-level: 0
+          if-no-files-found: error
