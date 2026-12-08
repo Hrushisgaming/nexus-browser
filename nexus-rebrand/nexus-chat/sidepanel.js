@@ -4,6 +4,8 @@ import { PROVIDERS, PRESETS, listModels, needsKey, baseOf } from './providers.js
 import { runAgent, audioCapable } from './agent.js';
 import { TOOLS, activeTools, toolLabel, describeCall } from './tools.js';
 import { panelSection } from './panelsettings.js';
+import { createStudio } from './create.js';
+import { addItem } from './gallery.js';
 
 const $ = (id) => document.getElementById(id);
 const WIN = new URLSearchParams(location.search).has('win');
@@ -12,7 +14,8 @@ const TAB = location.pathname.endsWith('ai.html');        // the full-tab versio
 if (TAB) document.body.classList.add('tab');
 
 let S;                                   // settings
-let view = 'chat';                       // chat | web | hist | set
+let view = 'chat';                       // chat | web | hist | set | make
+let studio = null;                       // the Create tab
 let siteId = null;                       // which site tab is open in 'web'
 let chat = { id: '', title: '', msgs: [] };
 let busy = false, abort = null, pageOn = false, editingId = null;
@@ -55,15 +58,17 @@ async function ensureOrigin(url) {
 // ---------- navigation ----------
 function show(next) {
   view = next;
-  for (const [id, v] of [['paneChat', 'chat'], ['paneWeb', 'web'], ['paneHist', 'hist'], ['paneSet', 'set']]) $(id).classList.toggle('show', v === next);
+  for (const [id, v] of [['paneChat', 'chat'], ['paneWeb', 'web'], ['paneHist', 'hist'], ['paneSet', 'set'], ['paneMake', 'make']]) $(id).classList.toggle('show', v === next);
   $('bHist').classList.toggle('on', next === 'hist'); $('bSet').classList.toggle('on', next === 'set');
   renderTabs();
   if (next === 'hist') renderHistory();
   if (next === 'set') renderSettings();
+  if (next === 'make') studio.show();
   if (next === 'chat') setTimeout(() => $('input').focus(), 0);
 }
 function renderTabs() {
-  const tabs = [h('button', { class: 'nx' + (view === 'chat' ? ' on' : ''), onclick: () => { S.lastTab = 'api'; save(); show('chat'); } }, h('img', { src: 'icons/glyph.png', alt: '', width: 14, height: 14 }), 'Nexus AI')];
+  const tabs = [h('button', { class: 'nx' + (view === 'chat' ? ' on' : ''), onclick: () => { S.lastTab = 'api'; save(); show('chat'); } }, h('img', { src: 'icons/glyph.png', alt: '', width: 14, height: 14 }), 'Nexus AI'),
+    h('button', { class: view === 'make' ? 'on' : '', title: 'Make images and videos', onclick: () => { S.lastTab = 'make'; save(); show('make'); } }, 'Create')];
   for (const s of S.sites.filter((x) => x.enabled)) tabs.push(h('button', { class: view === 'web' && siteId === s.id ? 'on' : '', title: s.note || '', onclick: () => { S.lastTab = s.id; save(); openSite(s.id); } }, s.name));
   $('tabs').replaceChildren(...tabs);
 }
@@ -159,7 +164,13 @@ const slim = (m) => {
 
 const fileBlob = (f) => new Blob([f.text != null ? f.text : Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], { type: f.mime || 'application/octet-stream' });
 const sizeOf = (f) => { const n = f.text != null ? new Blob([f.text]).size : Math.floor((f.b64.length * 3) / 4); return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n > 1024 ? Math.round(n / 1024) + ' KB' : n + ' B'; };
-const fileCard = (f) => h('a', { class: 'filecard', href: URL.createObjectURL(fileBlob(f)), download: f.name, title: 'Download ' + f.name }, h('b', {}, f.name), h('small', {}, sizeOf(f) + ' · download'));
+const fileCard = (f) => {
+  const url = URL.createObjectURL(fileBlob(f));
+  const link = h('a', { class: 'filecard', href: url, download: f.name, title: 'Download ' + f.name }, h('b', {}, f.name), h('small', {}, sizeOf(f) + ' · download'));
+  if (/^image\/(png|jpeg|webp|gif)$/.test(f.mime)) return h('div', { class: 'preview' }, h('img', { src: url, alt: f.name }), link);
+  if (/^video\//.test(f.mime)) return h('div', { class: 'preview' }, h('video', { src: url, controls: true }), link);
+  return link;
+};
 const toolChip = (t) => h('div', { class: 'toolcall ' + (t.status || 'ok') }, h('b', {}, 'Model called ' + toolLabel(t.name)), t.summary ? h('span', {}, ' · ' + String(t.summary).slice(0, 90)) : null);
 const attChip = (a) => h('span', { class: 'att ro', title: a.name }, a.preview ? h('img', { src: a.preview, alt: '' }) : null, a.name);
 function msgNode(m, i, last) {
@@ -303,7 +314,10 @@ async function run(p) {
     const lastUser = chat.msgs.map((m) => m.role).lastIndexOf('user');
     // Voice messages are only sent with the message they belong to; later turns just mention them.
     const history = chat.msgs.filter((m) => !m.err).map(({ role, content, attachments }, i) => ({ role, content, attachments: attachments && attachments.map((a) => (a.kind === 'audio' && i !== lastUser ? { ...a, data: undefined } : a)) }));
-    await runAgent({ p, history, system: await systemPrompt(), tools: activeTools(S.tools), signal: abort.signal, ctx: { getPage, addFile }, onTool, onNotice: toast,
+    await runAgent({ p, history, system: await systemPrompt(), tools: activeTools(S.tools), signal: abort.signal, ctx: { getPage, addFile, signal: abort.signal, media: S.media, addMedia: async (item) => {
+      await addItem(item).catch(() => toast('Could not save to the gallery.'));
+      addFile({ name: item.name, mime: item.blob.type, bytes: new Uint8Array(await item.blob.arrayBuffer()) });
+    } }, onTool, onNotice: toast,
       onText: (t) => { acc += t; if (!raf) raf = requestAnimationFrame(paint); } });
     if (raf) cancelAnimationFrame(raf);
     const done = { role: 'assistant', content: acc, ...(used.length ? { tools: used.map((u) => ({ ...u, status: u.status === 'run' ? 'ok' : u.status })) } : {}), ...(files.length ? { files } : {}) };
@@ -640,12 +654,13 @@ async function init() {
   $('input').addEventListener('paste', (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); addFiles(fs); } });
   for (const ev of ['dragenter', 'dragover']) document.addEventListener(ev, (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); document.body.classList.add('drag'); } });
   for (const ev of ['dragleave', 'drop']) document.addEventListener(ev, (e) => { if (ev === 'drop' || e.target === document.documentElement || !e.relatedTarget) document.body.classList.remove('drag'); });
-  document.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); show('chat'); addFiles(e.dataTransfer.files); } });
+  document.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); if (view === 'make') return; show('chat'); addFiles(e.dataTransfer.files); } });
   $('input').addEventListener('input', autosize);
   $('input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && (S.enterToSend ? !e.shiftKey : e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
+  studio = createStudio($('paneMake'), { settings: () => S, save, toast });
   renderChat();
   const last = S.sites.find((s) => s.id === S.lastTab && s.enabled);
-  if (last) openSite(last.id); else show('chat');
+  if (last) openSite(last.id); else show(S.lastTab === 'make' ? 'make' : 'chat');
   takeInbox();
   if (location.hash === '#mic') toast('Press the microphone button and allow it when the browser asks.');
 }

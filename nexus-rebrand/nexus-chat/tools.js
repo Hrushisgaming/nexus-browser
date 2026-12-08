@@ -3,6 +3,9 @@
 // { getPage(), addFile({name, mime, text|base64}) }.
 // Everything a tool returns is untrusted data for the model: web pages can contain instructions aimed at it.
 
+import { ASPECTS, generateImage, generateVideo } from './media.js';
+import { fileName } from './gallery.js';
+
 const MAX_OUT = 12000;
 const cap = (s, n = MAX_OUT) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n) + `\n…(cut, ${s.length - n} more characters)` : s; };
 const obj = (properties, required = []) => ({ type: 'object', properties, required });
@@ -156,6 +159,26 @@ export const TOOLS = [
       if (content_base64) { const bytes = b64ToBytes(content_base64); ctx.addFile({ name, mime: mime || 'application/octet-stream', bytes }); return `File "${name}" (${bytes.length} bytes) is ready; the user sees a download button.`; }
       if (typeof content !== 'string') throw new Error('Give "content" (text) or "content_base64"');
       ctx.addFile({ name, mime: mime || 'text/plain', text: content }); return `File "${name}" (${content.length} characters) is ready; the user sees a download button.`;
+    } },
+  { name: 'generate_image', label: 'image maker', desc: 'Make a picture from a description. The user sees it in the chat. Use only when they ask for a picture.',
+    params: obj({ prompt: { type: 'string', description: 'Detailed description of the picture' }, aspect: { type: 'string', enum: Object.keys(ASPECTS) } }, ['prompt']),
+    show: (a) => a.prompt,
+    async run({ prompt, aspect }, ctx) {
+      const out = await generateImage(ctx.media, { prompt, aspect: aspect || ctx.media.aspect, signal: ctx.signal });
+      const item = { kind: 'image', prompt, model: ctx.media.imageModel, blob: out.blob };
+      await ctx.addMedia({ ...item, name: fileName(item) });
+      return 'The picture is shown to the user and saved in the Create gallery. ' + (out.note || '');
+    } },
+  { name: 'generate_video', label: 'video maker', desc: 'Make a short video (up to 5 seconds) from a description, using the free engines. Takes a few minutes. Use only when the user asks for a video.',
+    params: obj({ prompt: { type: 'string' }, ratio: { type: 'string', description: 'e.g. 16:9 or 9:16' }, seconds: { type: 'number' } }, ['prompt']),
+    show: (a) => a.prompt,
+    async run({ prompt, ratio, seconds }, ctx) {
+      // Never Viggle here: it costs money, so only the Create tab can start it.
+      const provider = ctx.media.videoProvider === 'wan' ? 'wan' : 'huggingface';
+      const out = await generateVideo(ctx.media, { prompt, ratio, seconds, provider, signal: ctx.signal });
+      const item = { kind: 'video', prompt, model: provider, blob: out.blob };
+      await ctx.addMedia({ ...item, name: fileName(item) });
+      return 'The video is shown to the user and saved in the Create gallery.';
     } },
   { name: 'remember', label: 'notes', desc: 'Save a short note that stays on this computer and can be read back later with recall (user preferences, facts they ask you to keep).',
     params: obj({ note: { type: 'string' } }, ['note']),

@@ -150,3 +150,14 @@ body.tab{max-width:940px;margin:0 auto;border-inline:1px solid var(--line)}
 body.tab header #bPop,body.tab header #bTab,body.win header #bTab{display:none}
 body.tab #msgs{padding:18px 22px 6px}
 body.tab footer{padding-inline:18px}
+
+/* ---- v1.8: Create tab (images and videos) ---- */
+.seg{display:flex;gap:4px;background:var(--card);border-radius:999px;padding:4px;margin-bottom:10px}
+.seg button{flex:1;border:0;background:none;color:var(--mut);border-radius:999px;padding:6px;cursor:pointer;font:inherit}
+.seg button.on{background:var(--sel);color:var(--selfg)}
+.go{margin:14px 0 6px}.go .btn{width:100%;padding:10px}
+.hint.bad{color:var(--dang);white-space:pre-wrap;word-break:break-word}
+details>summary{cursor:pointer;margin:10px 0 4px}
+.shot img,.shot video,.preview img,.preview video{display:block;max-width:100%;max-height:420px;border-radius:10px;margin:0 auto 6px}
+.shot .cap{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shot .acts{flex-wrap:wrap}.shot .acts a{color:var(--acc2);font-size:11px;text-decoration:none;padding:2px 4px}

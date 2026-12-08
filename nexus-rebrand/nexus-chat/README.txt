@@ -48,6 +48,12 @@ PRIVACY AND SECURITY
 - To make the sign-in sites work inside the panel, the extension removes their "do not embed me" headers (X-Frame-Options and
   Content-Security-Policy), only for the sites you enabled and only inside this panel. Turn off any site you do not use.
 
+NEW IN 1.8  (images and videos)
+- Create tab: make pictures (Pollinations, Cloudflare, NVIDIA) and videos (free Hugging Face demos: LTX, Wan, motion copy; or paid Viggle).
+  Add keys under Create > Keys. Results are kept in a gallery on this computer (the newest 60).
+- In chat you can also just ask for a picture or a video. Chat never uses paid Viggle.
+- Keep the panel open while something is being made: closing it stops the wait. A Viggle job can be picked up again with "Check again".
+
 NEW IN 1.6  (attachments, tools, voice, translate, full tab)
 - Attach files: paperclip button, drag and drop, or paste a picture. Pictures, PDFs, text/code files and audio work (the model must support what you attach).
 - Tools: the model can search the web, read pages, tell the time, calculate, check weather, look up Wikipedia, read your current page or tab list,
