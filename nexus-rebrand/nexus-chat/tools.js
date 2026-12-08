@@ -3,7 +3,7 @@
 // { getPage(), addFile({name, mime, text|base64}) }.
 // Everything a tool returns is untrusted data for the model: web pages can contain instructions aimed at it.
 
-import { ASPECTS, generateImage, generateVideo } from './media.js';
+import { ASPECTS, generateImage } from './media.js';
 import { fileName } from './gallery.js';
 
 const MAX_OUT = 12000;
@@ -169,16 +169,14 @@ export const TOOLS = [
       await ctx.addMedia({ ...item, name: fileName(item) });
       return 'The picture is shown to the user and saved in the Create gallery. ' + (out.note || '');
     } },
-  { name: 'generate_video', label: 'video maker', desc: 'Make a short video (up to 5 seconds) from a description, using the free engines. Takes a few minutes. Use only when the user asks for a video.',
+  { name: 'generate_video', label: 'video maker', desc: 'Start making a short video (up to 5 seconds) from a description. It renders in the background for a few minutes. Use only when the user asks for a video.',
     params: obj({ prompt: { type: 'string' }, ratio: { type: 'string', description: 'e.g. 16:9 or 9:16' }, seconds: { type: 'number' } }, ['prompt']),
     show: (a) => a.prompt,
     async run({ prompt, ratio, seconds }, ctx) {
       // Never Viggle here: it costs money, so only the Create tab can start it.
-      const provider = ctx.media.videoProvider === 'wan' ? 'wan' : 'huggingface';
-      const out = await generateVideo(ctx.media, { prompt, ratio, seconds, provider, signal: ctx.signal });
-      const item = { kind: 'video', prompt, model: provider, blob: out.blob };
-      await ctx.addMedia({ ...item, name: fileName(item) });
-      return 'The video is shown to the user and saved in the Create gallery.';
+      const model = ctx.media.videoProvider === 'wan' ? 'wan' : 'huggingface';
+      await ctx.startJob({ kind: 'video', prompt, model, input: { ratio, seconds } });
+      return 'The video is now rendering in the background. It is NOT ready yet. Tell the user it will appear in the Create tab and they will get a notification.';
     } },
   { name: 'remember', label: 'notes', desc: 'Save a short note that stays on this computer and can be read back later with recall (user preferences, facts they ask you to keep).',
     params: obj({ note: { type: 'string' } }, ['note']),

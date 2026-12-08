@@ -1,10 +1,12 @@
 import { h, renderMarkdown } from './md.js';
 import { getSettings, saveSettings, newProfile, domainsFor, hostnameOf, DEFAULT_PROMPT, DEFAULTS } from './store.js';
-import { PROVIDERS, PRESETS, listModels, needsKey, baseOf } from './providers.js';
+import { PROVIDERS, PRESETS, listModels, needsKey, baseOf, streamChat } from './providers.js';
 import { runAgent, audioCapable } from './agent.js';
 import { TOOLS, activeTools, toolLabel, describeCall } from './tools.js';
 import { panelSection } from './panelsettings.js';
-import { createStudio } from './create.js';
+import { createStudio, modelPicker } from './create.js';
+import { startJob } from './jobs.js';
+import { VIDEO_PROVIDERS } from './media.js';
 import { addItem } from './gallery.js';
 
 const $ = (id) => document.getElementById(id);
@@ -234,8 +236,69 @@ function renderChips() {
   $('chips').replaceChildren(
     h('button', { class: 'chip' + (pageOn ? ' on' : ''), title: 'Send the text of the current page along with your message', onclick: () => { pageOn = !pageOn; renderChips(); } }, pageOn ? 'Using this page' : 'Use this page'),
     h('button', { class: 'chip', title: 'Translate this page to ' + (S.translateTo || 'English') + ' with your AI model (press again to show the original)', onclick: translatePage }, 'Translate page'),
+    h('button', { class: 'chip', title: 'Select part of the page and ask about it (Alt+Shift+S)', onclick: takeShot }, 'Screenshot'),
     h('div', { class: 'picks' }, profSel, modelSel));
   $('bSend').setAttribute('aria-label', busy ? 'Stop' : 'Send'); $('bSend').title = busy ? 'Stop' : 'Send'; $('bSend').classList.toggle('stop', busy);
+}
+
+async function takeShot() {
+  // A button inside the panel needs this permission once; the right-click menu and the shortcut do not.
+  if (!(await chrome.permissions.request({ origins: ['<all_urls>'] }).catch(() => false))) return toast('Screenshots need that permission. Or right-click the page instead.');
+  chrome.runtime.sendMessage({ type: 'screenshot', dest: 'chat' }).catch(() => {});
+}
+async function cropShot({ image, rect }) {
+  const bmp = await createImageBitmap(await (await fetch(image)).blob()), k = bmp.width / rect.vw;
+  const w = Math.max(1, Math.min(bmp.width - Math.round(rect.x * k), Math.round(rect.w * k))), ht = Math.max(1, Math.min(bmp.height - Math.round(rect.y * k), Math.round(rect.h * k)));
+  const cv = new OffscreenCanvas(w, ht);
+  cv.getContext('2d').drawImage(bmp, Math.round(rect.x * k), Math.round(rect.y * k), w, ht, 0, 0, w, ht);
+  return cv.convertToBlob({ type: 'image/png' });
+}
+// The picture that was right-clicked. blob: addresses only exist inside the page, so those are read there.
+async function loadPicture({ url, tabId, frameId }) {
+  if (url.startsWith('blob:')) {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, args: [url], func: async (u) => {
+      const blob = await (await fetch(u)).blob();
+      return new Promise((resolve) => { const f = new FileReader(); f.onload = () => resolve(f.result); f.readAsDataURL(blob); });
+    } });
+    url = r.result;
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('The site answered ' + res.status);
+  const blob = await res.blob();
+  if (!blob.type.startsWith('image/')) throw new Error('That is not a picture.');
+  return blob;
+}
+async function giveToChat(blob, name) {
+  show('chat'); await addFiles([new File([blob], name, { type: blob.type })]); $('input').focus();
+}
+async function takePicture(inbox) {
+  const place = async (blob) => {
+    if (inbox.action === 'ask') return giveToChat(blob, 'picture.png');
+    // Normalise to PNG or JPEG: some services reject SVG, AVIF or animated pictures.
+    const a = await imageAtt(new File([blob], 'picture', { type: blob.type }));
+    show('make'); await studio.use(await (await fetch(`data:${a.mime};base64,${a.data}`)).blob(), inbox.action === 'animate' ? 'video' : 'image');
+  };
+  try { await place(await loadPicture(inbox)); }
+  catch {
+    // Most often the picture lives on a site we may not read yet. Asking needs a click, so offer a button.
+    const origin = new URL(inbox.url).origin;
+    const bar = h('div', { class: 'toast ask' }, 'Allow Nexus to load pictures from ' + new URL(origin).hostname + '? ',
+      h('button', { class: 'btn sm', onclick: async () => {
+        bar.remove();
+        if (!(await chrome.permissions.request({ origins: [origin + '/*'] }).catch(() => false))) return;
+        try { await place(await loadPicture(inbox)); } catch (e) { toast('Could not load the picture: ' + (e.message || e)); }
+      } }, 'Allow'), h('button', { class: 'btn sm', onclick: () => bar.remove() }, 'No'));
+    if (/^https?:/.test(origin)) $('toasts').append(bar); else toast('Could not load that picture.');
+  }
+}
+// "Enhance prompt" uses whichever chat model is in use.
+async function enhancePrompt(system, idea) {
+  const p = profile();
+  if (needsKey(p) && !p.apiKey) throw new Error('Enhance uses your chat model: add an API key in Settings first.');
+  if (!(await ensureOrigin(baseOf(p)))) throw new Error('Permission to reach the model was not granted.');
+  let out = '';
+  for await (const t of streamChat(p, [{ role: 'user', content: idea }], system, AbortSignal.timeout(60000))) out += t;
+  return out;
 }
 
 async function getPage() {
@@ -314,7 +377,7 @@ async function run(p) {
     const lastUser = chat.msgs.map((m) => m.role).lastIndexOf('user');
     // Voice messages are only sent with the message they belong to; later turns just mention them.
     const history = chat.msgs.filter((m) => !m.err).map(({ role, content, attachments }, i) => ({ role, content, attachments: attachments && attachments.map((a) => (a.kind === 'audio' && i !== lastUser ? { ...a, data: undefined } : a)) }));
-    await runAgent({ p, history, system: await systemPrompt(), tools: activeTools(S.tools), signal: abort.signal, ctx: { getPage, addFile, signal: abort.signal, media: S.media, addMedia: async (item) => {
+    await runAgent({ p, history, system: await systemPrompt(), tools: activeTools(S.tools), signal: abort.signal, ctx: { getPage, addFile, signal: abort.signal, media: S.media, startJob, addMedia: async (item) => {
       await addItem(item).catch(() => toast('Could not save to the gallery.'));
       addFile({ name: item.name, mime: item.blob.type, bytes: new Uint8Array(await item.blob.arrayBuffer()) });
     } }, onTool, onNotice: toast,
@@ -516,6 +579,12 @@ function renderSettings() {
   // --- panel on/off and the page button
   add(panelSection(S, touch, renderSettings));
 
+  // --- default image and video models
+  add(h('h3', {}, 'Image and video'),
+    ...field('Default image model', modelPicker(S.media.imageModel, async (v) => { await touch(() => { S.media.imageModel = v; }); renderSettings(); })),
+    ...field('Default video model', h('select', { onchange: (e) => touch(() => { S.media.videoProvider = e.target.value; }) }, VIDEO_PROVIDERS.map(([v, t]) => h('option', { value: v, selected: S.media.videoProvider === v }, t))),
+      'Used by the Create tab and when you ask in chat. Chat never spends Viggle credits: with Viggle as default it uses LTX. Add keys under Create > Keys.'));
+
   // --- API profiles
   const dl = h('datalist', { id: 'models' }, PROVIDERS[p.provider].models.map((m) => h('option', { value: m })));
   const sel = h('select', { onchange: (e) => { editingId = e.target.value; renderSettings(); } }, S.profiles.map((x) => h('option', { value: x.id, selected: x.id === p.id }, x.name + (x.id === S.active ? '  (in use)' : ''))));
@@ -631,6 +700,14 @@ async function takeInbox() {
   await chrome.storage.session.remove('inbox');
   show('chat');
   if (inbox.mode === 'query') { send(inbox.text); return; }
+  if (inbox.mode === 'gallery') return show('make');
+  if (inbox.mode === 'problem') return toast(inbox.text);
+  if (inbox.mode === 'picture') return takePicture(inbox);
+  if (inbox.mode === 'shot') {
+    const blob = await cropShot(inbox);
+    if (inbox.dest === 'create') { show('make'); return studio.use(blob, studio.mode()); }
+    return giveToChat(blob, 'screenshot.png');
+  }
   if (inbox.mode === 'selection') { $('input').value = `About this text:\n\n> ${inbox.text.trim().replace(/\n/g, '\n> ')}\n\n`; }
   else { pageOn = true; renderChips(); $('input').value = 'Summarize this page.'; }
   autosize(); $('input').focus();
@@ -657,7 +734,7 @@ async function init() {
   document.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); if (view === 'make') return; show('chat'); addFiles(e.dataTransfer.files); } });
   $('input').addEventListener('input', autosize);
   $('input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && (S.enterToSend ? !e.shiftKey : e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
-  studio = createStudio($('paneMake'), { settings: () => S, save, toast });
+  studio = createStudio($('paneMake'), { settings: () => S, save, toast, enhance: enhancePrompt });
   renderChat();
   const last = S.sites.find((s) => s.id === S.lastTab && s.enabled);
   if (last) openSite(last.id); else show(S.lastTab === 'make' ? 'make' : 'chat');

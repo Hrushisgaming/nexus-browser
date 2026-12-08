@@ -52,7 +52,13 @@ NEW IN 1.8  (images and videos)
 - Create tab: make pictures (Pollinations, Cloudflare, NVIDIA) and videos (free Hugging Face demos: LTX, Wan, motion copy; or paid Viggle).
   Add keys under Create > Keys. Results are kept in a gallery on this computer (the newest 60).
 - In chat you can also just ask for a picture or a video. Chat never uses paid Viggle.
-- Keep the panel open while something is being made: closing it stops the wait. A Viggle job can be picked up again with "Check again".
+- Renders carry on with the panel closed and send a notification when ready. Quitting the browser stops them (Viggle: "Check again").
+- Default image and video models: Settings > Image and video.
+
+NEW IN 1.9
+- Screenshot and ask: "Screenshot" under the chat, right-click a page, or Alt+Shift+S. Drag a box (or click for the whole screen).
+- Right-click any picture: ask about it, edit it, or animate it.
+- Enhance prompt: your chat model adds detail to a short image or video idea.
 
 NEW IN 1.6  (attachments, tools, voice, translate, full tab)
 - Attach files: paperclip button, drag and drop, or paste a picture. Pictures, PDFs, text/code files and audio work (the model must support what you attach).

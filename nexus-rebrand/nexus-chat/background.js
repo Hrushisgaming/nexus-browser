@@ -1,8 +1,10 @@
 // Opens the sidebar, adds the right-click menu, and lets the embedded chat sites load inside the panel.
 // Settings > "Turn on the AI side panel" switches all of it off (default: on).
 import { getSettings, saveSettings, domainsFor, hostnameOf } from './store.js';
+import { screenshot } from './capture.js';
 
 const hasPanel = !!chrome.sidePanel;
+let panelOn = true;
 
 async function openChat(windowId) {
   if (hasPanel) { try { await chrome.sidePanel.open({ windowId }); return; } catch (_) { /* fall through */ } }
@@ -64,6 +66,10 @@ function menus(on, L) {
     if (!on) return;
     chrome.contextMenus.create({ id: 'ask-selection', title: 'Ask Nexus about “%s”', contexts: ['selection'] });
     chrome.contextMenus.create({ id: 'ask-page', title: 'Chat with Nexus about this page', contexts: ['page'] });
+    chrome.contextMenus.create({ id: 'shot', title: 'Screenshot and ask Nexus', contexts: ['page', 'selection', 'video'] });
+    chrome.contextMenus.create({ id: 'img-ask', title: 'Ask Nexus about this picture', contexts: ['image'] });
+    chrome.contextMenus.create({ id: 'img-edit', title: 'Edit picture with Nexus', contexts: ['image'] });
+    chrome.contextMenus.create({ id: 'img-animate', title: 'Animate picture with Nexus', contexts: ['image'] });
     // Right-click the Chat with Nexus toolbar icon: switch the page pill on/off and pick its style.
     chrome.contextMenus.create({ id: 'pill-show', type: 'checkbox', checked: !!L.enabled, title: 'Show the “Ask Nexus” pill on pages', contexts: ['action'] });
     chrome.contextMenus.create({ id: 'pill-docked', type: 'radio', checked: L.mode !== 'floating', title: 'Pill: docked to the page edge', contexts: ['action'] });
@@ -76,7 +82,7 @@ async function apply() {
   const s = await getSettings();
   // One-time switch: the page pill is off by default now, including on profiles that saved the old default (on).
   if (s.pillDefault !== 2) { s.pillDefault = 2; s.launcher.enabled = false; await saveSettings(s); return; }
-  const on = s.panelEnabled !== false;
+  const on = panelOn = s.panelEnabled !== false;
   if (hasPanel) {
     try { await chrome.sidePanel.setOptions({ enabled: on }); } catch (_) {}
     try { await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: on }); } catch (_) {}
@@ -119,11 +125,56 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     await saveSettings(s);
     return;
   }
-  const inbox = info.menuItemId === 'ask-selection'
-    ? { mode: 'selection', text: info.selectionText || '', ts: Date.now() }
-    : { mode: 'page', text: '', ts: Date.now() };
-  await chrome.storage.session.set({ inbox });
-  await openChat(tab?.windowId);
+  const id = String(info.menuItemId);
+  const opened = openChat(tab?.windowId);          // first, while the click still counts as a user action
+  if (id === 'shot') { await opened; await screenshot(tab); return; }
+  const inbox = id.startsWith('img-') ? { mode: 'picture', action: id.slice(4), url: info.srcUrl, tabId: tab?.id, frameId: info.frameId || 0 }
+    : id === 'ask-selection' ? { mode: 'selection', text: info.selectionText || '' } : { mode: 'page', text: '' };
+  await chrome.storage.session.set({ inbox: { ...inbox, ts: Date.now() } });
+});
+
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command !== 'screenshot' || (await getSettings()).panelEnabled === false) return;
+  await screenshot(tab);
+});
+// The shortcut cannot wait for settings before opening the panel, so open it from its own listener.
+chrome.commands.onCommand.addListener((command, tab) => { if (command === 'screenshot' && tab && panelOn) openChat(tab.windowId); });
+
+// ---- background renders (offscreen.js) and screenshots asked for by the panel ----
+let making = null;
+async function offscreen() {
+  if (await chrome.offscreen.hasDocument()) return;
+  making ||= chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['BLOBS'], justification: 'Finish image and video renders while the side panel is closed.' }).finally(() => { making = null; });
+  await making;
+}
+const toOffscreen = (msg) => chrome.runtime.sendMessage({ ...msg, target: 'offscreen' });
+async function jobMessage(msg) {
+  if (msg.type === 'job-start') {
+    await offscreen();
+    await toOffscreen({ type: 'run', id: msg.id, media: (await getSettings()).media });
+  } else if (!(await chrome.offscreen.hasDocument())) return { ok: true, ids: [] };
+  const ids = await toOffscreen({ type: msg.type === 'job-cancel' ? 'cancel' : 'list', id: msg.id });
+  return { ok: true, ids };
+}
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || msg?.target) return false;
+  if (['job-start', 'job-cancel', 'job-list'].includes(msg?.type)) {
+    jobMessage(msg).then(reply, (e) => reply({ ok: false, error: String(e.message || e) }));
+    return true;
+  }
+  if (msg?.type === 'screenshot') {
+    chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => screenshot(tab, msg.dest));
+  } else if (msg?.type === 'job-notify') {
+    chrome.notifications.create('nexus-job-' + Date.now(), { type: 'basic', iconUrl: 'icons/128.png',
+      title: msg.ok ? `Your ${msg.kind} is ready` : `The ${msg.kind} failed`, message: String((msg.ok ? msg.prompt : msg.error) || ' ').slice(0, 180) });
+  }
+  return false;
+});
+chrome.notifications.onClicked.addListener(async (id) => {
+  if (!id.startsWith('nexus-job-')) return;
+  chrome.notifications.clear(id);
+  await chrome.storage.session.set({ inbox: { mode: 'gallery', ts: Date.now() } });
+  await chrome.tabs.create({ url: chrome.runtime.getURL('ai.html') });
 });
 
 // nexus://ai opens the full-tab chat. The browser has no page of that name, so when a tab lands on it we send the tab to ours.
