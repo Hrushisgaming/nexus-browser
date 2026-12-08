@@ -6,7 +6,7 @@ import { TOOLS, activeTools, toolLabel, describeCall } from './tools.js';
 import { panelSection } from './panelsettings.js';
 import { createStudio, modelPicker } from './create.js';
 import { startJob } from './jobs.js';
-import { VIDEO_PROVIDERS } from './media.js';
+import { VIDEO_PROVIDERS, pollinationsModels } from './media.js';
 import { addItem } from './gallery.js';
 
 const $ = (id) => document.getElementById(id);
@@ -581,7 +581,15 @@ function renderSettings() {
 
   // --- default image and video models
   add(h('h3', {}, 'Image and video'),
-    ...field('Default image model', modelPicker(S.media.imageModel, async (v) => { await touch(() => { S.media.imageModel = v; }); renderSettings(); })),
+    ...field('Default image model', modelPicker(S.media.imageModel, async (v) => { await touch(() => { S.media.imageModel = v; }); renderSettings(); }, S.media.liveModels)),
+    h('button', { class: 'btn sm', style: 'margin-top:6px', onclick: async (e) => {
+      e.target.disabled = true;
+      try {
+        const list = await pollinationsModels(S.media);
+        if (!list.length) throw new Error('The list came back empty.');
+        await touch(() => { S.media.liveModels = list; }); renderSettings(); toast(list.length + ' models loaded');
+      } catch (err) { toast('Could not load models: ' + String(err.message || err).slice(0, 100)); e.target.disabled = false; }
+    } }, 'Load current Pollinations models'),
     ...field('Default video model', h('select', { onchange: (e) => touch(() => { S.media.videoProvider = e.target.value; }) }, VIDEO_PROVIDERS.map(([v, t]) => h('option', { value: v, selected: S.media.videoProvider === v }, t))),
       'Used by the Create tab and when you ask in chat. Chat never spends Viggle credits: with Viggle as default it uses LTX. Add keys under Create > Keys.'));
 

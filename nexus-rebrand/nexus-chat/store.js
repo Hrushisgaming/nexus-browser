@@ -1,5 +1,5 @@
 // Settings and built-in site list shared by the panel and the background worker.
-import { MEDIA_DEFAULTS } from './media.js';
+import { MEDIA_DEFAULTS, DEAD_MODELS } from './media.js';
 
 export const SITES = [
   { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/', domains: ['chatgpt.com', 'openai.com'], note: 'ChatGPT does not allow itself to be shown inside other pages, so it opens in its own window. Basic chat works without an account.', enabled: true, embed: false },
@@ -49,6 +49,7 @@ export async function getSettings() {
   s.launcher = { ...LAUNCHER, ...((settings && settings.launcher) || {}) };
   s.tools = { ...DEFAULTS.tools, ...((settings && settings.tools) || {}) };
   s.media = { ...MEDIA_DEFAULTS, ...((settings && settings.media) || {}) };
+  if (DEAD_MODELS.includes(s.media.imageModel)) s.media.imageModel = MEDIA_DEFAULTS.imageModel;
   // An NVIDIA chat profile already holds the same key the NVIDIA image models use.
   if (!s.media.nvidiaKey) s.media.nvidiaKey = (s.profiles || []).find((p) => /^https:\/\/integrate\.api\.nvidia\.com\//.test(p.baseUrl || ''))?.apiKey || '';
   const have = new Set((s.sites || []).map((x) => x.id));

@@ -5,7 +5,6 @@ import { fail } from './providers.js';
 
 export const IMAGE_MODELS = [
   ['community/scriptsnsenses-sys/flux-2-dev-free', 'Flux.2 Dev (Pollinations)'],
-  ['community/cloudcompile/flux-2-klein-4b', 'Flux.2 Klein 4B (Pollinations)'],
   ['black-forest-labs/flux.2-klein-4b', 'FLUX.2 Klein 4B official (Pollinations)'],
   ['community/marcosfrg/flux-1-schnell', 'Flux 1 Schnell (Pollinations)'],
   ['tongyi-mai/z-image-turbo', 'Z-Image Turbo (Pollinations)'],
@@ -39,6 +38,25 @@ const blobB64 = async (blob) => { const b = new Uint8Array(await blob.arrayBuffe
 const typed = async (res) => { const bytes = new Uint8Array(await res.arrayBuffer()); if (!bytes.length) throw new Error('The service returned an empty file.'); const t = res.headers.get('content-type') || ''; return new Blob([bytes], { type: /^(image|video)\//.test(t) ? t : sniff(bytes) }); };
 const need = (v, what) => { if (!v) throw new Error('Add your ' + what + ' under Create > Keys first.'); return v; };
 const timed = (signal, ms) => AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(ms)]);
+
+// Model IDs Pollinations has dropped. A saved default that is one of these goes back to the built-in default.
+export const DEAD_MODELS = ['community/cloudcompile/flux-2-klein-4b'];
+
+// What Pollinations offers right now (its list changes often): picture models only.
+export async function pollinationsModels(m) {
+  const res = await fetch('https://gen.pollinations.ai/image/models', { headers: m.pollinationsKey ? { authorization: 'Bearer ' + m.pollinationsKey } : {}, signal: AbortSignal.timeout(30000) });
+  if (!res.ok) await fail(res);
+  const j = await res.json();
+  return (Array.isArray(j) ? j : j.data || [])
+    .filter((x) => !x.output_modalities || x.output_modalities.includes('image'))
+    .map((x) => (typeof x === 'string' ? x : x.name || x.id)).filter(Boolean).sort();
+}
+async function pollinationsFail(res, model) {
+  if (res.status === 400 && /invalid model/i.test(await res.clone().text().catch(() => ''))) {
+    throw new Error(`Pollinations no longer has the model "${model}". Do not retry. Pick another under Settings > Image and video (press "Load current Pollinations models").`);
+  }
+  await fail(res);
+}
 
 // ---------- images ----------
 // -> { blob, note? }   note says when a reference picture could not be used.
@@ -97,14 +115,14 @@ export async function generateImage(m, { prompt, model, aspect = '1:1', referenc
     form.append('image', reference, 'reference.png'); form.append('prompt', prompt); form.append('model', model);
     form.append('size', `${width}x${height}`); form.append('safe', 'true,nsfw');
     const res = await fetch('https://gen.pollinations.ai/v1/images/edits', { method: 'POST', headers: auth, body: form, signal });
-    if (!res.ok) await fail(res);
+    if (!res.ok) await pollinationsFail(res, model);
     const d = (await res.json()).data?.[0];
     if (d?.b64_json) return { blob: b64Blob(d.b64_json) };
     if (d?.url) return { blob: await typed(await fetch(d.url, { signal })) };
     throw new Error('Pollinations returned no picture.');
   }
   const res = await fetch(`https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?model=${encodeURIComponent(model)}&width=${width}&height=${height}&seed=${seed}&safe=true,nsfw`, { headers: auth, signal });
-  if (!res.ok) await fail(res);
+  if (!res.ok) await pollinationsFail(res, model);
   return { blob: await typed(res) };
 }
 

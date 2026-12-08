@@ -10,13 +10,14 @@ const ENHANCE = {
 };
 
 // A <select> of image models, plus "Other" for typing any model ID.
-export function modelPicker(value, onpick) {
-  const known = IMAGE_MODELS.some(([v]) => v === value);
+export function modelPicker(value, onpick, live = []) {
+  const all = [...IMAGE_MODELS, ...live.filter((v) => !IMAGE_MODELS.some(([x]) => x === v)).map((v) => [v, v + ' (Pollinations)'])];
+  const known = all.some(([v]) => v === value);
   return h('select', { onchange: (e) => {
     let v = e.target.value;
     if (v === '__other') v = (window.prompt('Model ID (Pollinations, or cloudflare:… / nvidia:…):', value) || '').trim();
     onpick(v || value);
-  } }, [...IMAGE_MODELS, ...(known ? [] : [[value, value]]), ['__other', 'Other (type a model ID)…']].map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
+  } }, [...all, ...(known ? [] : [[value, value]]), ['__other', 'Other (type a model ID)…']].map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
 }
 
 export function createStudio(root, { settings, save, toast, enhance }) {
@@ -70,7 +71,7 @@ export function createStudio(root, { settings, save, toast, enhance }) {
     let parts;
     const video = mode === 'video';
     if (!video) {
-      parts = [field('Model', modelPicker(model || M().imageModel, (v) => { model = v; renderOptions(); })), field('Shape', select('aspect', Object.keys(ASPECTS).map((a) => [a, a]))),
+      parts = [field('Model', modelPicker(model || M().imageModel, (v) => { model = v; renderOptions(); }, M().liveModels)), field('Shape', select('aspect', Object.keys(ASPECTS).map((a) => [a, a]))),
         picker('Reference picture (optional)', 'image/*', ref, (v) => { ref = v; })];
     } else {
       const chosen = engine || M().videoProvider, viggle = chosen === 'viggle';
